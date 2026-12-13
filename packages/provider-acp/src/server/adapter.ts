@@ -104,6 +104,7 @@ import {
   parsePermissionRequest,
   parseSessionUpdateEvent,
   sessionUpdateIsReplay,
+  toolCallLocationsChanged,
   toolCallVisibleOutputChanged,
   unreadToolCallUpdate,
   withTrackedChangedPaths,
@@ -251,7 +252,7 @@ function sendPromptWhenIdle<A>(
 const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "50 millis";
 // Subagent messages are stored as finished, so they skip the server's paragraph
 // throttle and every snapshot is persisted. Match that throttle's 400 ms cadence.
-const ACP_SUBAGENT_TEXT_FLUSH_INTERVAL: Duration.Input = "400 millis";
+const ACP_SNAPSHOT_INTERVAL_MS = 400;
 
 // Output of the running prompt. Session metadata and unknown updates do not reset its timeout.
 const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
@@ -2137,7 +2138,7 @@ interface ActiveAcpTurn {
   readonly attemptedInputRecoveryKeys: Set<string>;
   /** Tools the agent failed after Stop; later updates keep them interrupted. */
   readonly stoppedToolCallIds: Set<string>;
-  readonly toolUpdatesSkipped: Map<string, number>;
+  readonly toolUpdateProgress: Map<string, ToolUpdateProgress>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
   readonly subagents: Map<string, ActiveAcpSubagent>;
   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
@@ -2390,7 +2391,7 @@ interface ActiveAcpSubagent {
   readonly childItemOrdinals: Map<string, number>;
   nextChildOrdinal: number;
   terminalStatusProjected: boolean;
-  readonly toolState: Pick<ActiveAcpTurn, "tools" | "toolUpdatesSkipped" | "toolStartedAt">;
+  readonly toolState: Pick<ActiveAcpTurn, "tools" | "toolUpdateProgress" | "toolStartedAt">;
   // ACP has no interrupted tool status; keep forced interruption across late updates.
   readonly interruptedToolIds: Set<string>;
   readonly toolSessionIds: Map<string, string>;
@@ -2714,25 +2715,53 @@ const emptySnapshotState = (): SnapshotMessageState => ({
 const ACP_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 const TOOL_UPDATE_PERSIST_EVERY = 10;
 
-// Agents can resend whole calls while streaming arguments.
+interface ToolUpdateProgress {
+  skipped: number;
+  outputs: number;
+  lastOutputAt: number;
+}
+
+// Short calls show each update. Once output streams, bound full snapshots to the
+// subagent text cadence. Both callers merge every chunk before sampling.
 function shouldPersistToolUpdate(
-  context: Pick<ActiveAcpTurn, "toolUpdatesSkipped">,
+  context: Pick<ActiveAcpTurn, "toolUpdateProgress">,
   key: string,
   previous: AcpToolCallState | undefined,
   next: AcpToolCallState,
-  reportedStatus: AcpToolCallState["status"],
+  now: number,
+  reportedStatus = next.status,
 ): boolean {
-  const skipped = context.toolUpdatesSkipped.get(key) ?? 0;
-  const persist =
+  if (
     reportedStatus === "completed" ||
     reportedStatus === "failed" ||
     previous === undefined ||
     previous.status !== next.status ||
     previous.title !== next.title ||
-    toolCallVisibleOutputChanged(previous, next) ||
-    skipped + 1 >= TOOL_UPDATE_PERSIST_EVERY;
-  context.toolUpdatesSkipped.set(key, persist ? 0 : skipped + 1);
-  return persist;
+    toolCallLocationsChanged(previous, next)
+  ) {
+    context.toolUpdateProgress.delete(key);
+    return true;
+  }
+  let progress = context.toolUpdateProgress.get(key);
+  if (progress === undefined) {
+    progress = { skipped: 0, outputs: 0, lastOutputAt: 0 };
+    context.toolUpdateProgress.set(key, progress);
+  }
+  if (
+    progress.outputs >= TOOL_UPDATE_PERSIST_EVERY &&
+    toolStatus(next.status) === "running" &&
+    now >= progress.lastOutputAt &&
+    now - progress.lastOutputAt < ACP_SNAPSHOT_INTERVAL_MS
+  )
+    return false;
+  if (toolCallVisibleOutputChanged(previous, next)) {
+    progress.outputs++;
+    progress.lastOutputAt = now;
+  } else if (++progress.skipped < TOOL_UPDATE_PERSIST_EVERY) {
+    return false;
+  }
+  progress.skipped = 0;
+  return true;
 }
 
 export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
@@ -4807,7 +4836,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (subagent.pendingAssistantMessages.has(nativeItemId)) return;
             subagent.pendingAssistantMessages.add(nativeItemId);
             yield* writeSubagentAssistant(subagent, nativeItemId, true).pipe(
-              Effect.delay(ACP_SUBAGENT_TEXT_FLUSH_INTERVAL),
+              Effect.delay(ACP_SNAPSHOT_INTERVAL_MS),
               Effect.forkIn(sessionScope),
             );
             return;
@@ -4930,7 +4959,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context.tools.set(key, merged);
           if (
             projectedStatus === undefined &&
-            !shouldPersistToolUpdate(context, key, previous, merged, merged.status)
+            !shouldPersistToolUpdate(context, key, previous, merged, yield* Clock.currentTimeMillis)
           )
             return;
           const mcpIdentity = extractMcpToolCallIdentity(merged, {
@@ -5613,7 +5642,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             terminalStatusProjected: false,
             toolState: {
               tools: new Map(),
-              toolUpdatesSkipped: new Map(),
+              toolUpdateProgress: new Map(),
               toolStartedAt: new Map(),
             },
             interruptedToolIds: new Set(),
@@ -6029,7 +6058,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   (toolStatus(tool.status) !== "running" && toolStatus(tool.status) !== "pending")
                 )
                   continue;
-                subagent.toolState.toolUpdatesSkipped.delete(key);
+                subagent.toolState.toolUpdateProgress.delete(key);
                 yield* projectSubagentTool(
                   subagent,
                   toolSessionId,
@@ -6758,6 +6787,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               toolCall.toolCallId,
               previous,
               toolCall,
+              yield* Clock.currentTimeMillis,
               merged.status,
             )
           ) {
@@ -12425,7 +12455,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               blockedInputRecoveryKeys: new Set(),
               attemptedInputRecoveryKeys: new Set(),
               stoppedToolCallIds: new Set(),
-              toolUpdatesSkipped: new Map(),
+              toolUpdateProgress: new Map(),
               toolStartedAt: new Map(),
               subagents: new Map(),
               subagentsBySessionId: new Map(),

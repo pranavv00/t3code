@@ -1779,6 +1779,15 @@ describe("AcpAdapterV2", () => {
                   },
                 },
               }),
+              u.tc("burst", "powershell", "execute", "in_progress"),
+              ...Array.from({ length: chunks }, () => u.tcc("burst", "abc ")),
+            );
+            yield* TestClock.adjust("400 millis");
+            yield* emit(
+              ctrl,
+              u.tcc("burst", "RESUMED"),
+              u.tcc("burst", "END_OF_OUTPUT"),
+              u.done("burst"),
               ...streamedWrite("root-write"),
               ...streamedWrite("child-write", "child-a"),
               ...Array.from({ length: 5 }, (_, i) =>
@@ -1813,6 +1822,12 @@ describe("AcpAdapterV2", () => {
       });
       yield* acp.thread.turn("write");
       const items = acp.items();
+      const burst = items.filter((i) => i.nativeItemRef?.nativeId === "burst");
+      assert.equal(burst[0]?.status, "running");
+      assert.isTrue(burst.some((i) => i.status === "running" && encodeJson(i).includes("RESUMED")));
+      assert.equal(burst.at(-1)?.status, "completed");
+      assert.include(encodeJson(burst.at(-1)), "abc ".repeat(chunks) + "RESUMEDEND_OF_OUTPUT");
+      assert.isBelow(burst.length, 20);
       for (const id of ["root-write", "child-write"]) {
         const writes = items.filter((i) => i.nativeItemRef?.nativeId?.endsWith(id));
         assert.isAtLeast(writes.length, chunks / 10, id);

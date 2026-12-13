@@ -1063,7 +1063,10 @@ function toolCallContentTexts(state: AcpToolCallState): string {
     .join("\u0000");
 }
 
-function toolCallLocationsChanged(previous: AcpToolCallState, next: AcpToolCallState): boolean {
+export function toolCallLocationsChanged(
+  previous: AcpToolCallState,
+  next: AcpToolCallState,
+): boolean {
   const before = previous.data.locations;
   const after = next.data.locations;
   return before !== after && JSON.stringify(before) !== JSON.stringify(after);
@@ -1075,7 +1078,6 @@ export function toolCallVisibleOutputChanged(
 ): boolean {
   return (
     previous.detail !== next.detail ||
-    toolCallLocationsChanged(previous, next) ||
     toolCallContentTexts(previous) !== toolCallContentTexts(next) ||
     JSON.stringify(previous.data.rawOutput) !== JSON.stringify(next.data.rawOutput)
   );
