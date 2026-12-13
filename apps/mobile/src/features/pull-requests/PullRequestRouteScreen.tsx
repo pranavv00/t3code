@@ -76,6 +76,7 @@ import {
   type PullRequestSummary,
 } from "@t3tools/contracts";
 import { PullRequestOverviewLoading } from "./PullRequestOverviewLoading";
+import { pullRequestLinkFromNavigation } from "../../lib/pullRequestNavigation";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { pullRequestStatus } from "./pullRequestStatus";
 import { use, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
@@ -576,7 +577,8 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   const pr = usePullRequestLiveChecks(params, result.data);
   const summary = params.initialSummary;
   const identity = pr ?? summary;
-  const terminology = sourceControlClients.get(identity?.provider).changeRequest;
+  const menuLink = identity ?? pullRequestLinkFromNavigation(params.navigationUrl);
+  const terminology = sourceControlClients.get(menuLink?.provider).changeRequest;
   const permissions = usePullRequestPermissions(params, pr);
   const description = usePullRequestDescription(params, pr, permissions.canEditChangeRequest);
   const action = usePullRequestAction(params, pr);
@@ -705,25 +707,25 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
             },
           ]
         : []),
-      ...(identity
+      ...(menuLink
         ? [
             {
               id: "open-on-provider",
-              title: openOnProviderLabel(identity.provider, messages),
+              title: openOnProviderLabel(menuLink.provider, messages),
               icon: "arrow.up.right",
-              onPress: () => void tryOpenExternalUrl(identity.url, "pull-request"),
+              onPress: () => void tryOpenExternalUrl(menuLink.url, "pull-request"),
             },
             {
               id: "copy-link",
               title: gt`Copy link`,
               icon: "link",
-              onPress: () => copyPullRequestLink(identity),
+              onPress: () => copyPullRequestLink(menuLink),
             },
             {
               id: "share",
               title: gt`Share…`,
               icon: "square.and.arrow.up",
-              onPress: () => sharePullRequestLink(identity),
+              onPress: () => sharePullRequestLink(menuLink),
             },
           ]
         : []),

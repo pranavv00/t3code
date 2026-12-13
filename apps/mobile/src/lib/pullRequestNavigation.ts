@@ -26,9 +26,25 @@ export function nativePullRequestDestination(
     projectId: String(target.project.id),
     repository: target.repository,
     number: target.number,
-    ...(parsePullRequestAnchor(url) ? { navigationUrl: url } : {}),
+    navigationUrl: url,
     ...(target.host === undefined ? {} : { host: target.host }),
   };
+}
+
+/** A chat link may be all we have when the server cannot read the PR. */
+export function pullRequestLinkFromNavigation(navigationUrl: string | undefined) {
+  if (!navigationUrl) return null;
+  const parsed = sourceControlClients.parseChangeRequestUrl(navigationUrl);
+  if (!parsed) return null;
+  const { definition, link } = parsed;
+  const url = definition.changeRequestUrl({
+    host: link.authority ?? link.host,
+    repository: link.repository,
+    number: link.number,
+    webUrl: link.repositoryUrl,
+  });
+  if (!url) return null;
+  return { url, provider: definition.kind, title: `${link.repository} #${link.number}` };
 }
 
 /**
